@@ -48,3 +48,34 @@ def test_create_and_get_case():
     list_resp = client.get("/cases", headers=headers)
     assert list_resp.status_code == 200
     assert len(list_resp.json()) >= 1
+
+    # 5. Save and List Case Drafts (Step 2 persistence check)
+    save_draft_resp = client.post(
+        f"/cases/{case_id}/drafts",
+        json={"action_type": "notice", "title": "Test Notice", "content": "Demand Rs 50,000"},
+        headers=headers,
+    )
+    assert save_draft_resp.status_code == 200
+    drafts_resp = client.get(f"/cases/{case_id}/drafts", headers=headers)
+    assert drafts_resp.status_code == 200
+    assert any(d["title"] == "Test Notice" for d in drafts_resp.json()["drafts"])
+
+    # 6. Upload Evidence Document & Extract Facts
+    upload_resp = client.post(
+        f"/cases/{case_id}/evidence/upload",
+        files={"file": ("lease_notice.txt", b"Paid Rs 50000 deposit on 10-01-2026 in Noida.", "text/plain")},
+        data={"title": "Signed Lease Receipt", "category": "receipt"},
+        headers=headers,
+    )
+    assert upload_resp.status_code == 200
+    assert any(e["source_filename"] == "lease_notice.txt" for e in upload_resp.json()["evidence"])
+
+    # 7. DPDP Data Export & Erasure
+    exp_resp = client.get("/privacy/export", headers=headers)
+    assert exp_resp.status_code == 200
+    assert len(exp_resp.json()["cases"]) >= 1
+
+    erase_resp = client.delete("/privacy/erasure", headers=headers)
+    assert erase_resp.status_code == 200
+    assert erase_resp.json()["status"] == "erased"
+    assert client.get(f"/cases/{case_id}", headers=headers).status_code == 404

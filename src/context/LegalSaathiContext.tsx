@@ -72,12 +72,16 @@ interface LegalSaathiContextType {
   updateTimelineEvent: (caseId: string, eventId: string, updates: Partial<TimelineEvent>) => void;
   userNotes: Record<string, string[]>;
   addUserNote: (caseId: string, note: string) => void;
+  isUsingSampleData: boolean;
+  clearSampleCases: () => void;
+  uploadEvidenceDocument: (caseId: string, file: File, title?: string, category?: string) => Promise<boolean>;
 }
 
 const LegalSaathiContext = createContext<LegalSaathiContextType | undefined>(undefined);
 
 export function LegalSaathiProvider({ children }: { children: React.ReactNode }) {
   const [cases, setCases] = useState<LegalCase[]>(INITIAL_CASES);
+  const [isUsingSampleData, setIsUsingSampleData] = useState<boolean>(true);
   const [activeCaseId, setActiveCaseId] = useState<string>('LS-2026-0042');
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>(INITIAL_CHAT_MESSAGES);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
@@ -164,6 +168,21 @@ export function LegalSaathiProvider({ children }: { children: React.ReactNode })
     setDarkMode((prev) => !prev);
   };
 
+  const syncEvidenceToBackend = (caseId: string, updatedList: EvidenceItem[]) => {
+    const mapStatus = (s: EvidenceStatus) =>
+      s === 'VERIFIED' ? 'verified' : s === 'COLLECTED' ? 'collected' : 'needed';
+    legalSaathiApi
+      .updateCase(caseId, {
+        evidence: updatedList.map((e) => ({
+          evidence_id: e.id,
+          type: e.category || 'document',
+          description: e.name,
+          status: mapStatus(e.status),
+        })),
+      })
+      .catch(() => {});
+  };
+
   const updateEvidenceStatus = (caseId: string, evidenceId: string, status: EvidenceStatus) => {
     setCases((prevCases) =>
       prevCases.map((c) => {
@@ -186,6 +205,7 @@ export function LegalSaathiProvider({ children }: { children: React.ReactNode })
         const collectedCount = updatedList.filter(
           (e) => e.status === 'VERIFIED' || e.status === 'COLLECTED'
         ).length;
+        syncEvidenceToBackend(caseId, updatedList);
         return {
           ...c,
           evidenceList: updatedList,
@@ -208,6 +228,7 @@ export function LegalSaathiProvider({ children }: { children: React.ReactNode })
         const collectedCount = updatedList.filter(
           (e) => e.status === 'VERIFIED' || e.status === 'COLLECTED'
         ).length;
+        syncEvidenceToBackend(caseId, updatedList);
         return {
           ...c,
           evidenceList: updatedList,
@@ -234,37 +255,131 @@ export function LegalSaathiProvider({ children }: { children: React.ReactNode })
   };
 
   const saveLegalNoticeDraft = (caseId: string, draft: LegalNoticeDraft) => {
+    const savedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const nextDraft = { ...draft, lastSaved: savedAt };
     setLegalNoticeDrafts((prev) => ({
       ...prev,
-      [caseId]: { ...draft, lastSaved: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
+      [caseId]: nextDraft
     }));
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(`ls_notice_draft_${caseId}`, JSON.stringify(nextDraft));
+      } catch {}
+    }
+    legalSaathiApi
+      .saveCaseDraft(caseId, {
+        draft_id: `draft_notice_${caseId}`,
+        action_type: 'notice',
+        title: `Legal Notice - ${draft.recipientName}`,
+        content: draft.fullDocumentText || draft.factsSummary,
+        metadata: { structured_draft: nextDraft }
+      })
+      .catch(() => {});
   };
 
   const saveRTIDraft = (caseId: string, draft: RTIDraft) => {
+    const savedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const nextDraft = { ...draft, lastSaved: savedAt };
     setRtiDrafts((prev) => ({
       ...prev,
-      [caseId]: { ...draft, lastSaved: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
+      [caseId]: nextDraft
     }));
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(`ls_rti_draft_${caseId}`, JSON.stringify(nextDraft));
+      } catch {}
+    }
+    legalSaathiApi
+      .saveCaseDraft(caseId, {
+        draft_id: `draft_rti_${caseId}`,
+        action_type: 'rti',
+        title: `RTI Application - ${draft.authorityName}`,
+        content: draft.subject,
+        metadata: { structured_draft: nextDraft }
+      })
+      .catch(() => {});
   };
 
   const saveEFIRDraft = (caseId: string, draft: EFIRDraft) => {
+    const savedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const nextDraft = { ...draft, lastSaved: savedAt };
     setEfirDrafts((prev) => ({
       ...prev,
-      [caseId]: { ...draft, lastSaved: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
+      [caseId]: nextDraft
     }));
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(`ls_efir_draft_${caseId}`, JSON.stringify(nextDraft));
+      } catch {}
+    }
+    legalSaathiApi
+      .saveCaseDraft(caseId, {
+        draft_id: `draft_efir_${caseId}`,
+        action_type: 'efir',
+        title: `e-FIR Dossier - ${draft.incidentType}`,
+        content: draft.incidentNarrative,
+        metadata: { structured_draft: nextDraft }
+      })
+      .catch(() => {});
   };
 
-  // Fetch real persisted cases from Supabase PostgreSQL on mount
+  // Fetch real persisted cases from backend on mount
   useEffect(() => {
     let isMounted = true;
     legalSaathiApi.getCases().then((persistedCases) => {
       if (isMounted && persistedCases && persistedCases.length > 0) {
         setCases(persistedCases);
+        setIsUsingSampleData(false);
         setActiveCaseId(persistedCases[0].id);
       }
     }).catch(() => {});
     return () => { isMounted = false; };
   }, []);
+
+  // Hydrate persisted drafts for active case (Backend -> localStorage fallback)
+  useEffect(() => {
+    if (!activeCaseId) return;
+    let isMounted = true;
+    queueMicrotask(() => {
+      if (!isMounted || typeof window === 'undefined') return;
+      try {
+        const cachedNotice = localStorage.getItem(`ls_notice_draft_${activeCaseId}`);
+        if (cachedNotice) {
+          const parsed = JSON.parse(cachedNotice);
+          setLegalNoticeDrafts((prev) => (prev[activeCaseId] ? prev : { ...prev, [activeCaseId]: parsed }));
+        }
+        const cachedRti = localStorage.getItem(`ls_rti_draft_${activeCaseId}`);
+        if (cachedRti) {
+          const parsed = JSON.parse(cachedRti);
+          setRtiDrafts((prev) => (prev[activeCaseId] ? prev : { ...prev, [activeCaseId]: parsed }));
+        }
+        const cachedEfir = localStorage.getItem(`ls_efir_draft_${activeCaseId}`);
+        if (cachedEfir) {
+          const parsed = JSON.parse(cachedEfir);
+          setEfirDrafts((prev) => (prev[activeCaseId] ? prev : { ...prev, [activeCaseId]: parsed }));
+        }
+        const cachedNotes = localStorage.getItem(`ls_user_notes_${activeCaseId}`);
+        if (cachedNotes) {
+          const parsed = JSON.parse(cachedNotes);
+          setUserNotes((prev) => (prev[activeCaseId] ? prev : { ...prev, [activeCaseId]: parsed }));
+        }
+      } catch {}
+    });
+    legalSaathiApi.getCaseDrafts(activeCaseId).then((drafts) => {
+      if (!isMounted || !drafts.length) return;
+      for (const d of drafts) {
+        const structured = d.metadata?.structured_draft;
+        if (d.action_type === 'notice' && structured) {
+          setLegalNoticeDrafts((prev) => ({ ...prev, [activeCaseId]: structured as LegalNoticeDraft }));
+        } else if (d.action_type === 'rti' && structured) {
+          setRtiDrafts((prev) => ({ ...prev, [activeCaseId]: structured as RTIDraft }));
+        } else if (d.action_type === 'efir' && structured) {
+          setEfirDrafts((prev) => ({ ...prev, [activeCaseId]: structured as EFIRDraft }));
+        }
+      }
+    }).catch(() => {});
+    return () => { isMounted = false; };
+  }, [activeCaseId]);
 
   const activeCase = cases.find((c) => c.id === activeCaseId) || cases[0];
 
@@ -509,6 +624,9 @@ export function LegalSaathiProvider({ children }: { children: React.ReactNode })
     caseId: string,
     status: CollectiveActionStatus
   ) => {
+    const isConsented = status !== 'NOT_PARTICIPATING';
+    legalSaathiApi.submitIncidentConsent(caseId, isConsented).catch(() => {});
+    legalSaathiApi.updateCase(caseId, { consent_status: isConsented ? 'granted' : 'pending' }).catch(() => {});
     setUserConsents((prev) => {
       const current = prev[caseId] || {
         caseId,
@@ -555,6 +673,27 @@ export function LegalSaathiProvider({ children }: { children: React.ReactNode })
     });
   };
 
+  const syncEntitiesToBackend = (caseId: string, entitiesPatch: Record<string, unknown>) => {
+    legalSaathiApi.updateCase(caseId, { entities: entitiesPatch }).catch(() => {});
+  };
+
+  const clearSampleCases = () => {
+    setCases((prev) => prev.filter((c) => !INITIAL_CASES.some((s) => s.id === c.id)));
+    setIsUsingSampleData(false);
+  };
+
+  const uploadEvidenceDocument = async (
+    caseId: string,
+    file: File,
+    title?: string,
+    category: string = 'document'
+  ): Promise<boolean> => {
+    const updatedCase = await legalSaathiApi.uploadCaseEvidence(caseId, file, title, category);
+    if (!updatedCase) return false;
+    setCases((prev) => prev.map((c) => (c.id === caseId ? updatedCase : c)));
+    return true;
+  };
+
   const addTimelineEvent = (caseId: string, event: Omit<TimelineEvent, 'id'>) => {
     const newId = `t-${Date.now()}`;
     const newEvent: TimelineEvent = {
@@ -564,9 +703,11 @@ export function LegalSaathiProvider({ children }: { children: React.ReactNode })
     setCases((prevCases) =>
       prevCases.map((c) => {
         if (c.id !== caseId) return c;
+        const nextTimeline = [newEvent, ...c.timeline];
+        syncEntitiesToBackend(caseId, { timeline: nextTimeline });
         return {
           ...c,
-          timeline: [newEvent, ...c.timeline],
+          timeline: nextTimeline,
           updatedAt: 'Just now'
         };
       })
@@ -585,6 +726,7 @@ export function LegalSaathiProvider({ children }: { children: React.ReactNode })
           if (evt.id !== eventId) return evt;
           return { ...evt, ...updates };
         });
+        syncEntitiesToBackend(caseId, { timeline: updatedTimeline });
         return {
           ...c,
           timeline: updatedTimeline,
@@ -595,10 +737,19 @@ export function LegalSaathiProvider({ children }: { children: React.ReactNode })
   };
 
   const addUserNote = (caseId: string, note: string) => {
-    setUserNotes((prev) => ({
-      ...prev,
-      [caseId]: [note, ...(prev[caseId] || [])]
-    }));
+    setUserNotes((prev) => {
+      const nextNotes = [note, ...(prev[caseId] || [])];
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(`ls_user_notes_${caseId}`, JSON.stringify(nextNotes));
+        } catch {}
+      }
+      syncEntitiesToBackend(caseId, { user_notes: nextNotes });
+      return {
+        ...prev,
+        [caseId]: nextNotes
+      };
+    });
   };
 
   return (
@@ -643,7 +794,10 @@ export function LegalSaathiProvider({ children }: { children: React.ReactNode })
         addTimelineEvent,
         updateTimelineEvent,
         userNotes,
-        addUserNote
+        addUserNote,
+        isUsingSampleData,
+        clearSampleCases,
+        uploadEvidenceDocument
       }}
     >
       {children}

@@ -6,7 +6,7 @@ import { useLegalSaathi } from '@/context/LegalSaathiContext';
 import { NewComplaintModal } from '@/components/dashboard/NewComplaintModal';
 
 export default function MyMattersPage() {
-  const { cases, setActiveCaseId, t } = useLegalSaathi();
+  const { cases, setActiveCaseId, t, isUsingSampleData, clearSampleCases } = useLegalSaathi();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTab, setSelectedTab] = useState<'ALL' | 'ACTIVE' | 'ACTION REQUIRED' | 'COMPLETED' | 'ARCHIVED'>('ALL');
   const [sortBy, setSortBy] = useState<'latest' | 'oldest'>('latest');
@@ -119,6 +119,21 @@ export default function MyMattersPage() {
             </button>
           </div>
         </div>
+
+        {isUsingSampleData && (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-xs text-amber-900 dark:text-amber-200">
+            <span>
+              Viewing sample demonstration matters. Create a new case to start your own persisted legal docket.
+            </span>
+            <button
+              type="button"
+              onClick={clearSampleCases}
+              className="px-3 py-1 rounded-lg bg-amber-100 dark:bg-amber-900/60 hover:bg-amber-200 font-bold transition-colors"
+            >
+              Clear Samples
+            </button>
+          </div>
+        )}
 
         {/* ========================================================================= */}
         {/* 2. FILTER TABS & SEARCH CONTROLS                                         */}

@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useLegalSaathi } from '../context/LegalSaathiContext';
 import { CollectiveActionStatus } from '../lib/types';
+import { legalSaathiApi } from '../lib/api';
 
 interface PrivacyConsentManagerProps {
   caseId: string;
@@ -124,8 +125,46 @@ export const PrivacyConsentManager: React.FC<PrivacyConsentManagerProps> = ({ ca
           </h2>
         </div>
         <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
-          Under Section 6 & 11 of the DPDP Act 2023, you hold absolute ownership over your legal dispute data. Your information is processed exclusively for personal legal guidance, with clear rights to inspect, modify, and withdraw consent at any time.
+          Under Section 6 &amp; 11 of the DPDP Act 2023, you hold absolute ownership over your legal dispute data. Your information is processed exclusively for personal legal guidance, with clear rights to inspect, modify, and withdraw consent at any time.
         </p>
+        <div className="flex flex-wrap gap-2 pt-2">
+          <button
+            type="button"
+            onClick={async () => {
+              const exported = await legalSaathiApi.exportPrivacyData();
+              const payload = exported || { exportedAt: new Date().toISOString(), caseId, consentRecord };
+              const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `legal_saathi_dpdp_export_${caseId}.json`;
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              URL.revokeObjectURL(url);
+              showToast('Personal data archive exported under DPDP Section 11.');
+            }}
+            className="px-3.5 py-2 rounded-xl bg-primary hover:bg-secondary text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+          >
+            <span className="material-symbols-outlined text-sm">download</span>
+            <span>Export My Data (JSON)</span>
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              if (!confirm('Permanently erase all your persisted cases, drafts, and session records? This cannot be undone.')) return;
+              await legalSaathiApi.erasePrivacyData();
+              if (typeof window !== 'undefined') {
+                localStorage.clear();
+              }
+              showToast('All session cases and drafts erased under DPDP Section 12.');
+            }}
+            className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+          >
+            <span className="material-symbols-outlined text-sm">delete_forever</span>
+            <span>Erase All My Data</span>
+          </button>
+        </div>
       </section>
 
       {/* Stored Case Data Categories */}

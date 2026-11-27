@@ -49,6 +49,7 @@ function CaseWorkspaceInner() {
     addUserNote,
     legalNoticeDrafts,
     saveLegalNoticeDraft,
+    uploadEvidenceDocument,
   } = useLegalSaathi();
 
   // Find matching case
@@ -73,6 +74,15 @@ function CaseWorkspaceInner() {
   const [newEvidenceTitle, setNewEvidenceTitle] = useState('');
   const [newEvidenceCategory, setNewEvidenceCategory] = useState('Proof of Payment / Bank Record');
   const [newEvidenceDesc, setNewEvidenceDesc] = useState('');
+  const [newEvidenceFile, setNewEvidenceFile] = useState<File | null>(null);
+  const [isUploadingEvidence, setIsUploadingEvidence] = useState<boolean>(false);
+  const [relevantClusters, setRelevantClusters] = useState<SimilarCaseCluster[]>([]);
+
+  useEffect(() => {
+    legalSaathiApi.getClusters().then((res) => {
+      setRelevantClusters(res);
+    }).catch(() => {});
+  }, []);
 
   const [actionStep, setActionStep] = useState<'parameters' | 'preview'>('parameters');
 
@@ -129,10 +139,28 @@ function CaseWorkspaceInner() {
     }
   };
 
-  // Add Evidence Item Handler
-  const handleAddEvidence = (e: React.FormEvent) => {
+  // Add Evidence Item Handler (with optional PDF/TXT OCR extraction)
+  const handleAddEvidence = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newEvidenceTitle.trim() && currentCase) {
+    if (!currentCase) return;
+    if (newEvidenceFile) {
+      setIsUploadingEvidence(true);
+      const ok = await uploadEvidenceDocument(
+        currentCase.id,
+        newEvidenceFile,
+        newEvidenceTitle.trim() || undefined,
+        newEvidenceCategory
+      );
+      setIsUploadingEvidence(false);
+      if (ok) {
+        setNewEvidenceTitle('');
+        setNewEvidenceDesc('');
+        setNewEvidenceFile(null);
+        setShowAddEvidenceModal(false);
+        return;
+      }
+    }
+    if (newEvidenceTitle.trim()) {
       addEvidenceItem(currentCase.id, {
         name: newEvidenceTitle.trim(),
         category: newEvidenceCategory,
@@ -147,6 +175,7 @@ function CaseWorkspaceInner() {
       });
       setNewEvidenceTitle('');
       setNewEvidenceDesc('');
+      setNewEvidenceFile(null);
       setShowAddEvidenceModal(false);
     }
   };
@@ -195,14 +224,6 @@ function CaseWorkspaceInner() {
 
   // Explanation Trace for Why Law Applies synthesized dynamically from case domain and facts
   const trace: LegalExplanationTrace = buildCaseExplanationTrace(currentCase);
-
-  // Similar cases for Collective Assistance
-  const [relevantClusters, setRelevantClusters] = useState<SimilarCaseCluster[]>([]);
-  useEffect(() => {
-    legalSaathiApi.getClusters().then((res) => {
-      setRelevantClusters(res);
-    }).catch(() => {});
-  }, []);
 
   return (
     <div className="w-full min-h-[calc(100vh-4rem)] bg-slate-50/60 dark:bg-[#090D16] text-slate-900 dark:text-slate-100 transition-colors pb-16">
@@ -636,6 +657,18 @@ function CaseWorkspaceInner() {
                 />
               </div>
 
+              <div>
+                <label className="font-semibold text-slate-700 dark:text-slate-300 block mb-1">
+                  Attach Document (Optional PDF / TXT — Auto-Extracts Key Facts)
+                </label>
+                <input
+                  type="file"
+                  accept=".pdf,.txt,.md,.csv"
+                  onChange={(e) => setNewEvidenceFile(e.target.files?.[0] || null)}
+                  className="w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-blue-50 file:text-blue-700 file:font-semibold hover:file:bg-blue-100"
+                />
+              </div>
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
@@ -646,9 +679,10 @@ function CaseWorkspaceInner() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold transition-colors"
+                  disabled={isUploadingEvidence}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold transition-colors"
                 >
-                  Save to Evidence Dossier
+                  {isUploadingEvidence ? 'Extracting & Saving...' : 'Save to Evidence Dossier'}
                 </button>
               </div>
             </form>

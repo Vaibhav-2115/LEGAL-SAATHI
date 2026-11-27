@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { LegalCase } from '../lib/types';
+import { exportLegalDocumentToPdf } from '../lib/pdf-export';
 
 interface CasePackagePreviewProps {
   currentCase: LegalCase;
@@ -22,7 +23,25 @@ export const CasePackagePreview: React.FC<CasePackagePreviewProps> = ({
   );
 
   const handlePrint = () => {
-    window.print();
+    const dossierText = [
+      `Matter Title: ${currentCase.title}\nCategory: ${currentCase.category}\nJurisdiction: ${currentCase.jurisdiction}\nClaim Amount: ${currentCase.claimAmount || 'N/A'}\nStatus: ${currentCase.status}`,
+      `1. CASE SUMMARY:\n${currentCase.summary}`,
+      `2. VERIFIED & SUPPORTED FACTS (${verifiedFacts.length}):\n${verifiedFacts.map((f, i) => `   ${i + 1}. ${f.statement} [${f.source}]`).join('\n') || '   None verified yet.'}`,
+      `3. EVIDENCE LOCKER (${currentCase.evidenceList.length}):\n${currentCase.evidenceList.map((e, i) => `   ${i + 1}. ${e.name} — ${e.status}`).join('\n')}`,
+      `4. STATUTORY GROUNDING (${currentCase.legalSources.length}):\n${currentCase.legalSources.map((s, i) => `   ${i + 1}. ${s.title} (${s.section})`).join('\n') || '   Pending retrieval.'}`,
+      `5. CHRONOLOGY (${currentCase.timeline.length}):\n${currentCase.timeline.map((t, i) => `   ${i + 1}. [${t.date}] ${t.title}: ${t.description}`).join('\n')}`,
+      userNotes.length > 0 ? `6. CITIZEN NOTES:\n${userNotes.map((n) => `   - ${n}`).join('\n')}` : ''
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    exportLegalDocumentToPdf({
+      title: `CASE DOSSIER PACKAGE — ${currentCase.title}`,
+      subtitle: `${currentCase.category} • ${currentCase.jurisdiction}`,
+      docketId: currentCase.id,
+      documentType: 'CASE_DOSSIER',
+      bodyText: dossierText
+    });
   };
 
   const handleDownloadJSON = () => {

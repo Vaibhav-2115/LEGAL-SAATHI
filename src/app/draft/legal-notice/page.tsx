@@ -8,7 +8,8 @@ import { CaseContextBanner } from '../../../components/CaseContextBanner';
 import { LegalNoticeEditor } from '../../../components/LegalNoticeEditor';
 import { LegalNoticePreview } from '../../../components/LegalNoticePreview';
 import { LegalNoticeDraft } from '../../../lib/types';
-import { buildCaseSpecificDraft } from '../../../lib/draft-templates';
+import { buildCaseSpecificDraft, generateFullNoticeText } from '../../../lib/draft-templates';
+import { exportLegalDocumentToPdf } from '../../../lib/pdf-export';
 
 function LegalNoticeContent() {
   const searchParams = useSearchParams();
@@ -63,7 +64,15 @@ function LegalNoticeContent() {
   };
 
   const handleExportPdf = () => {
-    window.print();
+    const fullText = draft.fullDocumentText || generateFullNoticeText(draft, currentCaseId);
+    exportLegalDocumentToPdf({
+      title: 'STATUTORY LEGAL NOTICE',
+      subtitle: draft.statutoryBasis,
+      docketId: currentCaseId,
+      documentType: 'LEGAL_NOTICE',
+      bodyText: fullText,
+      footerNote: `Cure Period: ${draft.curePeriodDays} Days`
+    });
   };
 
   const handleCopyText = () => {

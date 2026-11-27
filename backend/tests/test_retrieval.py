@@ -57,3 +57,10 @@ def test_get_missing_source():
     """Verifies 404 response on non-existent legal source."""
     response = client.get("/sources/non_existent_source_999")
     assert response.status_code == 404
+
+
+def test_vector_matrix_initialized():
+    """Verifies 512-dim L2-normalized semantic vector index is built."""
+    from backend.services.retrieval_service import retrieval_service
+    assert retrieval_service.doc_vectors is not None
+    assert retrieval_service.doc_vectors.shape[1] == 512

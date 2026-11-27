@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { LegalCase, RTIDraft } from '../lib/types';
 import { useLegalSaathi } from '../context/LegalSaathiContext';
+import { exportLegalDocumentToPdf } from '../lib/pdf-export';
 
 interface RTIStepperProps {
   currentCase: LegalCase;
@@ -436,12 +437,30 @@ Date: ${new Date().toLocaleDateString('en-IN')}
                 </div>
 
                 <button
-                  onClick={() => window.print()}
+                  onClick={() => {
+                    const rtiText = [
+                      `To,\nThe ${draft.pioDesignation},\n${draft.authorityName},\n${draft.department},\n${draft.pioAddress}`,
+                      `1. Subject: ${draft.subject}`,
+                      `2. Time Period: ${draft.timePeriod}`,
+                      `3. Particulars of Information Required:\n${draft.informationRequested.map((q, i) => `   (${i + 1}) ${q}`).join('\n')}`,
+                      `4. Application Fee: ${draft.isBPL ? 'Exempt (BPL Category under Sec 7(5))' : 'Rs. 10/- via IPO / Online RTIPortal'}`,
+                      `5. Statutory Declaration: I am a citizen of India and the information sought does not fall under Section 8/9 exemptions.`,
+                      `\nSignature of Applicant: ______________________\nDate: ${new Date().toLocaleDateString('en-IN')}`
+                    ].join('\n\n');
+                    exportLegalDocumentToPdf({
+                      title: 'RTI APPLICATION (FORM A)',
+                      subtitle: `${draft.authorityName} — Section 6(1)`,
+                      docketId: currentCase.id,
+                      documentType: 'RTI_APPLICATION',
+                      bodyText: rtiText,
+                      footerNote: 'Mandatory 30-day statutory disposal under Sec 7(1)'
+                    });
+                  }}
                   className="w-full py-2 rounded-lg bg-primary hover:bg-secondary text-white font-bold flex items-center justify-center gap-1.5 transition-colors"
                   type="button"
                 >
-                  <span className="material-symbols-outlined text-sm">print</span>
-                  <span>Print Application Form</span>
+                  <span className="material-symbols-outlined text-sm">picture_as_pdf</span>
+                  <span>Export Court-Ready PDF / Print</span>
                 </button>
               </div>
             </div>

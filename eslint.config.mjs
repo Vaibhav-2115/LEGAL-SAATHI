@@ -12,6 +12,13 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    ".venv/**",
+    "venv/**",
+    "backend/**",
+    "data/**",
+    "dataset/**",
+    "download_dataset/**",
+    "indian_legal_llama_lora/**",
   ]),
 ]);
 

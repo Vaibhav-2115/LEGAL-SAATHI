@@ -15,6 +15,7 @@ RuntimeError at import time if the variable is absent.
 from datetime import datetime, timezone
 import json
 import os
+import sqlite3
 import threading
 from typing import Any, Dict, List, Optional
 import uuid
@@ -25,41 +26,242 @@ from backend.schemas.case import CaseEntities, CaseResponse, EvidenceItem
 
 
 # ---------------------------------------------------------------------------
-# Connection helpers
+# Connection & Dual-Mode Circuit-Breaker Helpers
 # ---------------------------------------------------------------------------
 
-def _require_database_url() -> str:
-    """Returns DATABASE_URL or raises RuntimeError with clear instructions."""
-    url = getattr(settings, "DATABASE_URL", None) or os.environ.get("DATABASE_URL")
-    if not url or "YOUR-PASSWORD" in url or "YOUR-PROJECT-REF" in url:
-        raise RuntimeError(
-            "DATABASE_URL is not configured.\n"
-            "Create a .env file in the project root and set:\n"
-            "  DATABASE_URL=postgresql://postgres.<project-ref>:<password>"
-            "@aws-0-ap-southeast-2.pooler.supabase.com:5432/postgres\n"
-            "Then restart the backend."
-        )
-    return url
+_SQLITE_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    user_id TEXT,
+    language_pref TEXT DEFAULT 'en',
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS subscription_plans (
+    plan_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    amount_inr INTEGER NOT NULL,
+    billing_period TEXT NOT NULL,
+    features_json TEXT NOT NULL DEFAULT '[]',
+    is_active INTEGER DEFAULT 1,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS clusters (
+    cluster_id TEXT PRIMARY KEY,
+    issue_type TEXT,
+    locality_bucket TEXT,
+    explanation_text TEXT,
+    member_count INTEGER DEFAULT 0,
+    incident_ids_json TEXT DEFAULT '[]',
+    created_at TEXT,
+    status TEXT DEFAULT 'active'
+);
+CREATE TABLE IF NOT EXISTS cases (
+    case_id TEXT PRIMARY KEY,
+    session_id TEXT,
+    issue_type TEXT,
+    title TEXT,
+    description TEXT,
+    entities_json TEXT DEFAULT '{}',
+    evidence_json TEXT DEFAULT '[]',
+    consent_status TEXT DEFAULT 'pending',
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS incidents (
+    incident_id TEXT PRIMARY KEY,
+    case_id TEXT UNIQUE,
+    cluster_id TEXT,
+    issue_type TEXT,
+    locality_bucket TEXT,
+    amount_bucket TEXT,
+    opposing_party_hash TEXT,
+    consent_stage1 INTEGER DEFAULT 0,
+    consent_stage2 INTEGER DEFAULT 0,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS drafts (
+    draft_id TEXT PRIMARY KEY,
+    case_id TEXT,
+    action_type TEXT,
+    title TEXT,
+    content TEXT,
+    metadata_json TEXT DEFAULT '{}',
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS audit_events (
+    event_id TEXT PRIMARY KEY,
+    actor TEXT,
+    action TEXT,
+    target_id TEXT,
+    details_json TEXT DEFAULT '{}',
+    timestamp TEXT
+);
+CREATE TABLE IF NOT EXISTS user_subscriptions (
+    subscription_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    current_period_start TEXT NOT NULL,
+    current_period_end TEXT NOT NULL,
+    gateway_subscription_id TEXT,
+    cancel_at_period_end INTEGER DEFAULT 0,
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS payment_orders (
+    order_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    gateway_order_id TEXT UNIQUE,
+    item_type TEXT NOT NULL,
+    item_ref_id TEXT,
+    amount_inr INTEGER NOT NULL,
+    currency TEXT DEFAULT 'INR',
+    status TEXT NOT NULL,
+    signature TEXT,
+    metadata_json TEXT DEFAULT '{}',
+    created_at TEXT,
+    paid_at TEXT
+);
+CREATE TABLE IF NOT EXISTS invoices (
+    invoice_id TEXT PRIMARY KEY,
+    order_id TEXT UNIQUE,
+    user_id TEXT NOT NULL,
+    customer_name TEXT,
+    customer_state TEXT DEFAULT 'Delhi',
+    sac_code TEXT DEFAULT '998311',
+    base_amount_inr INTEGER NOT NULL,
+    cgst_inr INTEGER DEFAULT 0,
+    sgst_inr INTEGER DEFAULT 0,
+    igst_inr INTEGER DEFAULT 0,
+    total_amount_inr INTEGER NOT NULL,
+    invoice_pdf_url TEXT,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS collective_pool_contributions (
+    contribution_id TEXT PRIMARY KEY,
+    cluster_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    order_id TEXT UNIQUE,
+    amount_inr INTEGER NOT NULL,
+    status TEXT DEFAULT 'pledged',
+    created_at TEXT
+);
+"""
+
+_DEFAULT_PLANS = [
+    ("plan_civic", "Bharat Civic Access", "civic", 0, "one_time",
+     '["Unlimited Multilingual Legal AI Chat","Evidence Checklist Generation","NALSA & DLSA Free Legal Aid Directory","Emergency 112 / 1930 / 181 Guidance","Consumer & Tenancy Rights Literacy"]'),
+    ("plan_pro_monthly", "Saathi Pro Monthly", "pro", 14900, "monthly",
+     '["Unlimited Court-Ready Legal Notices","Section 6(1) RTI Applications with PIO Addresses","Formal e-FIR & Cyber Crime Filing Packets","Watermark-Free PDF Dossier Downloads","Automated 15-Day Postal Dispatch Tracking","Priority AI Multi-Act Legal Retrieval"]'),
+    ("plan_pro_annual", "Saathi Pro Annual", "pro", 129900, "annual",
+     '["All Saathi Pro Monthly Features","Collective Action Docket Filing Rights","Multi-Year Document Vault (Encrypted)","27% Annual Savings (₹108/month effective)"]'),
+    ("plan_advocate_monthly", "Advocate Practice Hub Monthly", "advocate", 149900, "monthly",
+     '["AI Chronology & Brief Extraction for Case Files","Bulk Case File OCR & Landmark Precedent Search","Multi-Client Case Management & Timeline Generator","Verified BCI-Compliant Public Profile","Court Hearing Calendar & Daily Cause List Sync"]'),
+    ("plan_advocate_annual", "Advocate Practice Hub Annual", "advocate", 1499000, "annual",
+     '["All Advocate Practice Hub Features","Unlimited Junior Associate Sub-Accounts (up to 3)","Custom Law Firm Letterhead Automation","Priority Phone & Case File Ingestion Support"]'),
+]
 
 
-def _connect():
+class _SQLiteCursorWrapper:
+    """Translates %s placeholders to ? and returns dict rows like RealDictCursor."""
+
+    def __init__(self, cursor: sqlite3.Cursor, lock: threading.RLock):
+        self._cur = cursor
+        self._lock = lock
+
+    def execute(self, sql: str, params: tuple = ()):
+        with self._lock:
+            return self._cur.execute(sql.replace("%s", "?"), params)
+
+    def fetchone(self) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._cur.fetchone()
+            return dict(row) if row is not None else None
+
+    def fetchall(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [dict(r) for r in self._cur.fetchall()]
+
+
+class _SQLiteConnectionWrapper:
+    """Thread-safe psycopg2-compatible wrapper around a single shared sqlite3.Connection."""
+
+    def __init__(self, conn: sqlite3.Connection, lock: threading.RLock):
+        self._conn = conn
+        self._lock = lock
+        self.closed = False
+
+    def cursor(self) -> _SQLiteCursorWrapper:
+        return _SQLiteCursorWrapper(self._conn.cursor(), self._lock)
+
+    def commit(self):
+        with self._lock:
+            if self._conn.in_transaction:
+                self._conn.commit()
+
+    def rollback(self):
+        with self._lock:
+            if self._conn.in_transaction:
+                self._conn.rollback()
+
+
+def _is_placeholder_url(url: Optional[str]) -> bool:
+    if not url:
+        return True
+    markers = ("YOUR-PASSWORD", "YOUR-PROJECT-REF", "PLACEHOLDER", "placeholder-project", "your-project")
+    return any(m in url for m in markers)
+
+
+def _get_database_url() -> Optional[str]:
+    return getattr(settings, "DATABASE_URL", None) or os.environ.get("DATABASE_URL")
+
+
+def _connect_postgres():
     """Opens a new psycopg2 connection to Supabase PostgreSQL."""
-    try:
-        import psycopg2
-        from psycopg2.extras import RealDictCursor
-    except ImportError as exc:
-        raise RuntimeError(
-            "psycopg2 is not installed. Run: pip install psycopg2-binary"
-        ) from exc
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
 
-    url = _require_database_url()
-    conn = psycopg2.connect(url, cursor_factory=RealDictCursor)
+    url = _get_database_url()
+    if _is_placeholder_url(url):
+        raise RuntimeError("DATABASE_URL is not configured or uses a placeholder.")
+    conn = psycopg2.connect(url, cursor_factory=RealDictCursor, connect_timeout=5)
     conn.autocommit = False
     return conn
 
 
+_sqlite_shared_conn: Optional[_SQLiteConnectionWrapper] = None
+_sqlite_shared_lock = threading.RLock()
+
+
+def _connect_sqlite() -> _SQLiteConnectionWrapper:
+    """Returns a process-wide shared thread-safe SQLite fallback connection (initialized once)."""
+    # ponytail: single shared SQLite connection + RLock avoids anyio worker-thread lock contention;
+    # upgrade to connection pool only if high-concurrency SQLite writes are needed.
+    global _sqlite_shared_conn
+    with _sqlite_shared_lock:
+        if _sqlite_shared_conn is None or _sqlite_shared_conn.closed:
+            db_path = getattr(settings, "DATABASE_PATH", None) or "legal_saathi.db"
+            raw = sqlite3.connect(db_path, timeout=30.0, check_same_thread=False, isolation_level=None)
+            raw.row_factory = sqlite3.Row
+            raw.execute("PRAGMA journal_mode=WAL;")
+            raw.execute("PRAGMA busy_timeout=15000;")
+            raw.executescript(_SQLITE_SCHEMA_SQL)
+            now = datetime.now(timezone.utc).isoformat()
+            for plan in _DEFAULT_PLANS:
+                raw.execute(
+                    "INSERT OR IGNORE INTO subscription_plans "
+                    "(plan_id, name, tier, amount_inr, billing_period, features_json, is_active, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                    (*plan, now),
+                )
+            raw.commit()
+            _sqlite_shared_conn = _SQLiteConnectionWrapper(raw, _sqlite_shared_lock)
+        return _sqlite_shared_conn
+
+
 # ---------------------------------------------------------------------------
-# DatabaseManager (singleton, thread-local connections)
+# DatabaseManager (singleton, thread-local connections with circuit-breaker)
 # ---------------------------------------------------------------------------
 
 class DatabaseManager:
@@ -76,21 +278,35 @@ class DatabaseManager:
     def __init__(self):
         if self._initialized:
             return
-        # Validate credentials at startup — fail fast, no silent fallback.
-        _require_database_url()
         self._local = threading.local()
+        url = _get_database_url()
+        if _is_placeholder_url(url):
+            self._engine = "sqlite"
+            self._is_fallback = True
+            logger.info("DatabaseManager initialised — SQLite fallback mode (no live DATABASE_URL).")
+        else:
+            self._engine = "postgresql"
+            self._is_fallback = False
+            logger.info("DatabaseManager initialised — primary engine: PostgreSQL (Supabase)")
         self._initialized = True
-        logger.info("DatabaseManager initialised — engine: PostgreSQL (Supabase)")
 
     # ------------------------------------------------------------------
-    # Connection management
+    # Connection management (with automatic SQLite circuit-breaker)
     # ------------------------------------------------------------------
 
     def get_connection(self):
-        """Returns a thread-local PostgreSQL connection, reconnecting if needed."""
+        """Returns a DB connection, tripping circuit-breaker to shared SQLite if Postgres fails."""
+        if self._engine == "sqlite":
+            return _connect_sqlite()
         conn = getattr(self._local, "conn", None)
-        if conn is None or conn.closed:
-            self._local.conn = _connect()
+        if conn is None or getattr(conn, "closed", False):
+            try:
+                self._local.conn = _connect_postgres()
+            except Exception as exc:
+                logger.warning("PostgreSQL unreachable (%s). Tripping circuit-breaker to SQLite fallback.", exc)
+                self._engine = "sqlite"
+                self._is_fallback = True
+                return _connect_sqlite()
         return self._local.conn
 
     def _cursor(self):
@@ -116,18 +332,18 @@ class DatabaseManager:
             cursor.execute("SELECT 1")
             return {
                 "status": "healthy",
-                "engine": "postgresql",
+                "engine": self._engine,
                 "configured_engine": "postgresql",
-                "is_fallback": False,
+                "is_fallback": self._is_fallback,
                 "connected": True,
-                "database_target": "supabase_postgresql",
+                "database_target": "sqlite_fallback" if self._is_fallback else "supabase_postgresql",
             }
         except Exception as exc:
             return {
                 "status": "unhealthy",
-                "engine": "postgresql",
+                "engine": self._engine,
                 "configured_engine": "postgresql",
-                "is_fallback": False,
+                "is_fallback": self._is_fallback,
                 "connected": False,
                 "error": str(exc),
             }
@@ -441,6 +657,55 @@ class DatabaseManager:
         self._commit()
         return {"draft_id": draft_id, "case_id": case_id, "action_type": action_type,
                 "title": title, "content": content, "created_at": now}
+
+    def list_drafts(self, case_id: str) -> List[Dict[str, Any]]:
+        cursor = self._cursor()
+        cursor.execute(
+            "SELECT * FROM drafts WHERE case_id = %s ORDER BY created_at DESC",
+            (case_id,),
+        )
+        res = []
+        for row in cursor.fetchall():
+            d = dict(row)
+            mj = d.get("metadata_json")
+            d["metadata"] = mj if isinstance(mj, dict) else json.loads(mj or "{}")
+            res.append(d)
+        return res
+
+    # ------------------------------------------------------------------
+    # DPDP Act 2023 Self-Service Data Export & Erasure
+    # ------------------------------------------------------------------
+
+    def export_session_data(self, session_id: str) -> Dict[str, Any]:
+        cases = self.list_cases(session_id=session_id, limit=200)
+        case_ids = [c.case_id for c in cases]
+        drafts: List[Dict[str, Any]] = []
+        incidents: List[Dict[str, Any]] = []
+        for cid in case_ids:
+            drafts.extend(self.list_drafts(cid))
+            inc = self.get_incident_by_case(cid)
+            if inc:
+                incidents.append(inc)
+        return {
+            "session_id": session_id,
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "cases": [c.model_dump() for c in cases],
+            "drafts": drafts,
+            "incidents": incidents,
+        }
+
+    def erase_session_data(self, session_id: str) -> Dict[str, int]:
+        cursor = self._cursor()
+        cases = self.list_cases(session_id=session_id, limit=200)
+        case_ids = [c.case_id for c in cases]
+        for cid in case_ids:
+            cursor.execute("DELETE FROM drafts WHERE case_id = %s", (cid,))
+            cursor.execute("DELETE FROM incidents WHERE case_id = %s", (cid,))
+        cursor.execute("DELETE FROM cases WHERE session_id = %s", (session_id,))
+        cursor.execute("DELETE FROM sessions WHERE session_id = %s", (session_id,))
+        self._commit()
+        self.log_audit_event("session:" + session_id, "dpdp_erasure", session_id, {"deleted_cases": len(case_ids)})
+        return {"deleted_cases": len(case_ids)}
 
     # ------------------------------------------------------------------
     # Audit trail (SEC-009 — append-only)

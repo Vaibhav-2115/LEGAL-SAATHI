@@ -28,7 +28,7 @@ def health_check():
         "database": db_health.get("status", "unknown"),
         "database_engine": db_health.get("engine", "unknown"),
         "configured_engine": db_health.get("configured_engine", "postgresql"),
-        "is_fallback": False,  # SQLite fallback removed; no fallback exists
+        "is_fallback": db_health.get("is_fallback", False),
         "database_target": db_health.get("database_target", "supabase_postgresql"),
         "corpus_loaded_chunks": corpus_chunks_count,
         "timestamp": datetime.now(timezone.utc).isoformat(),

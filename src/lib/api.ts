@@ -65,6 +65,17 @@ export interface BackendCaseRecord {
     dates?: string[];
     key_facts?: string[];
     grievance?: string;
+    timeline?: Array<{
+      id: string;
+      date: string;
+      title: string;
+      description: string;
+      stage?: string;
+      completed?: boolean;
+    }>;
+    user_notes?: string[];
+    missing_info_answers?: Record<string, any>;
+    fact_verifications?: Record<string, any>;
   };
   evidence: Array<{
     evidence_id: string;
@@ -127,16 +138,26 @@ export function transformBackendCase(c: BackendCaseRecord): LegalCase {
         : 'Review Needed'
     })),
     legalSources: [],
-    timeline: [
-      {
-        id: `t_${c.case_id}`,
-        date: c.created_at ? c.created_at.split('T')[0] : 'Today',
-        title: 'Dispute Docket Initialized',
-        description: 'Case registered and persisted in Legal Saathi database.',
-        stage: 'UNDERSTAND',
-        completed: true
-      }
-    ],
+    timeline:
+      c.entities?.timeline && c.entities.timeline.length > 0
+        ? c.entities.timeline.map((t) => ({
+            id: t.id,
+            date: t.date,
+            title: t.title,
+            description: t.description,
+            stage: (t.stage as any) || 'UNDERSTAND',
+            completed: Boolean(t.completed),
+          }))
+        : [
+            {
+              id: `t_${c.case_id}`,
+              date: c.created_at ? c.created_at.split('T')[0] : 'Today',
+              title: 'Dispute Docket Initialized',
+              description: 'Case registered and persisted in Legal Saathi database.',
+              stage: 'UNDERSTAND',
+              completed: true
+            }
+          ],
     nextStep: {
       id: `ns_${c.case_id}`,
       title: 'Review Statutory Grounding & Gather Evidence',
@@ -499,6 +520,184 @@ export const legalSaathiApi = {
       explanation: data.explanation_of_changes,
       diffSummary: data.diff_summary || []
     };
+  },
+
+  /**
+   * Updates a persisted Case (PATCH /cases/{caseId}) including evidence & consent
+   */
+  async updateCase(
+    caseId: string,
+    updates: {
+      title?: string;
+      description?: string;
+      consent_status?: string;
+      entities?: Record<string, unknown>;
+      evidence?: Array<{
+        evidence_id?: string;
+        type: string;
+        description: string;
+        status: string;
+        source_filename?: string;
+      }>;
+    }
+  ): Promise<void> {
+    const sessionId = getSessionId();
+    await fetch(`${API_BASE}/cases/${encodeURIComponent(caseId)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Session-ID': sessionId,
+      },
+      body: JSON.stringify(updates),
+    });
+  },
+
+  /**
+   * Lists persisted legal drafts for a case (GET /cases/{caseId}/drafts)
+   */
+  async getCaseDrafts(caseId: string): Promise<Array<{
+    draft_id: string;
+    action_type: string;
+    title: string;
+    content: string;
+    metadata?: Record<string, unknown>;
+    created_at: string;
+  }>> {
+    try {
+      const sessionId = getSessionId();
+      const response = await fetch(`${API_BASE}/cases/${encodeURIComponent(caseId)}/drafts`, {
+        headers: { 'X-Session-ID': sessionId },
+      });
+      if (!response.ok) return [];
+      const data = await response.json();
+      return data.drafts || [];
+    } catch {
+      return [];
+    }
+  },
+
+  /**
+   * Persists a legal notice or RTI draft (POST /cases/{caseId}/drafts)
+   */
+  async saveCaseDraft(
+    caseId: string,
+    payload: {
+      draft_id?: string;
+      action_type: 'notice' | 'rti' | 'efir';
+      title: string;
+      content: string;
+      metadata?: Record<string, unknown>;
+    }
+  ): Promise<void> {
+    const sessionId = getSessionId();
+    await fetch(`${API_BASE}/cases/${encodeURIComponent(caseId)}/drafts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Session-ID': sessionId,
+      },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /**
+   * Submits a consented grievance to Ekjut pattern clustering (POST /incidents)
+   */
+  async submitIncidentConsent(caseId: string, consentFlag: boolean): Promise<{ cluster_id?: string } | null> {
+    try {
+      const sessionId = getSessionId();
+      const res = await fetch(`${API_BASE}/incidents`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Session-ID': sessionId,
+        },
+        body: JSON.stringify({ case_id: caseId, consent_flag: consentFlag }),
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Uploads recorded audio blob to Whisper STT backend (POST /voice/stt/upload)
+   */
+  async transcribeAudioFile(audioBlob: Blob, langHint: string = 'auto'): Promise<{ text: string; detected_lang: string } | null> {
+    try {
+      const formData = new FormData();
+      formData.append('file', audioBlob, 'recording.webm');
+      formData.append('lang_hint', langHint);
+      const res = await fetch(`${API_BASE}/voice/stt/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Uploads PDF/text evidence document and extracts facts (POST /cases/{caseId}/evidence/upload)
+   */
+  async uploadCaseEvidence(
+    caseId: string,
+    file: File,
+    title?: string,
+    category: string = 'document'
+  ): Promise<LegalCase | null> {
+    try {
+      const sessionId = getSessionId();
+      const formData = new FormData();
+      formData.append('file', file);
+      if (title) formData.append('title', title);
+      formData.append('category', category);
+      const res = await fetch(`${API_BASE}/cases/${encodeURIComponent(caseId)}/evidence/upload`, {
+        method: 'POST',
+        headers: { 'X-Session-ID': sessionId },
+        body: formData,
+      });
+      if (!res.ok) return null;
+      const record: BackendCaseRecord = await res.json();
+      return transformBackendCase(record);
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * DPDP Act 2023: Exports all user session data (GET /privacy/export)
+   */
+  async exportPrivacyData(): Promise<Record<string, unknown> | null> {
+    try {
+      const sessionId = getSessionId();
+      const res = await fetch(`${API_BASE}/privacy/export`, {
+        headers: { 'X-Session-ID': sessionId },
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * DPDP Act 2023: Permanently erases all user session data (DELETE /privacy/erasure)
+   */
+  async erasePrivacyData(): Promise<boolean> {
+    try {
+      const sessionId = getSessionId();
+      const res = await fetch(`${API_BASE}/privacy/erasure`, {
+        method: 'DELETE',
+        headers: { 'X-Session-ID': sessionId },
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
   }
 };
 

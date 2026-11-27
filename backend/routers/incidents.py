@@ -57,6 +57,16 @@ def submit_incident(
         consent_stage1=payload.consent_flag
     )
 
+    # Auto-run Ekjut pattern clustering for consented incidents
+    if payload.consent_flag:
+        try:
+            engine.run_clustering(scope=case.issue_type)
+            refreshed = db.get_incident(incident_id)
+            if refreshed:
+                saved_incident = refreshed
+        except Exception:
+            pass
+
     return IncidentResponse(
         incident_id=saved_incident["incident_id"],
         case_id=saved_incident["case_id"],

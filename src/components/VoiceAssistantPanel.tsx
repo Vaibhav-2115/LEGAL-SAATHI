@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useLegalSaathi } from '../context/LegalSaathiContext';
 import { VoiceState } from '../lib/types';
+import { legalSaathiApi } from '../lib/api';
 
 export const VoiceAssistantPanel: React.FC = () => {
   const router = useRouter();
@@ -14,6 +15,9 @@ export const VoiceAssistantPanel: React.FC = () => {
   const [transcript, setTranscript] = useState('');
   const [timerSeconds, setTimerSeconds] = useState(0);
   const recognitionRef = React.useRef<any>(null);
+  const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
+  const audioChunksRef = React.useRef<Blob[]>([]);
+  const liveTranscriptRef = React.useRef<string>('');
 
   // Timer simulation during listening
   useEffect(() => {
@@ -27,10 +31,48 @@ export const VoiceAssistantPanel: React.FC = () => {
     };
   }, [voiceState]);
 
-  const startListening = () => {
+  const stopMediaRecorder = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+        mediaRecorderRef.current.stream.getTracks().forEach((t) => t.stop());
+      } catch {}
+    }
+  };
+
+  const startListening = async () => {
     setVoiceState('LISTENING');
     setTranscript('');
+    liveTranscriptRef.current = '';
+    audioChunksRef.current = [];
 
+    const langHint =
+      language === 'Hindi' ? 'hi' : language === 'Tamil' ? 'ta' : language === 'Marathi' ? 'mr' : 'en';
+
+    // 1. Start MediaRecorder to capture real audio for backend Whisper STT fallback/refinement
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const recorder = new MediaRecorder(stream);
+        recorder.ondataavailable = (e) => {
+          if (e.data.size > 0) audioChunksRef.current.push(e.data);
+        };
+        recorder.onstop = async () => {
+          if (!liveTranscriptRef.current.trim() && audioChunksRef.current.length > 0) {
+            const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+            const whisperRes = await legalSaathiApi.transcribeAudioFile(audioBlob, langHint);
+            if (whisperRes?.text) {
+              setTranscript(whisperRes.text);
+            }
+          }
+          setVoiceState('TRANSCRIPT');
+        };
+        recorder.start();
+        mediaRecorderRef.current = recorder;
+      } catch {}
+    }
+
+    // 2. Start Web Speech API for live interim captions when supported
     const SpeechRecognition = typeof window !== 'undefined'
       ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       : null;
@@ -51,15 +93,18 @@ export const VoiceAssistantPanel: React.FC = () => {
             current += event.results[i][0].transcript;
           }
           if (current.trim()) {
+            liveTranscriptRef.current = current.trim();
             setTranscript(current.trim());
           }
         };
 
         recognition.onend = () => {
+          stopMediaRecorder();
           setVoiceState('TRANSCRIPT');
         };
 
         recognition.onerror = () => {
+          stopMediaRecorder();
           setVoiceState('TRANSCRIPT');
         };
 
@@ -71,10 +116,12 @@ export const VoiceAssistantPanel: React.FC = () => {
       }
     }
 
-    // Graceful fallback if SpeechRecognition is not permitted or unavailable
-    setTimeout(() => {
-      setVoiceState('TRANSCRIPT');
-    }, 2000);
+    // Fallback: stop MediaRecorder after short capture if SpeechRecognition is unavailable
+    if (!mediaRecorderRef.current) {
+      setTimeout(() => {
+        setVoiceState('TRANSCRIPT');
+      }, 2000);
+    }
   };
 
   const handleRecordAgain = () => {
@@ -86,6 +133,7 @@ export const VoiceAssistantPanel: React.FC = () => {
     if (recognitionRef.current) {
       try { recognitionRef.current.stop(); } catch {}
     }
+    stopMediaRecorder();
     setVoiceState('IDLE');
     setTranscript('');
   };

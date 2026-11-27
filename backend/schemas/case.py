@@ -20,6 +20,10 @@ class CaseEntities(BaseModel):
     dates: List[str] = Field(default_factory=list, max_length=20, description="Extracted dates or timeframe")
     key_facts: List[str] = Field(default_factory=list, max_length=30, description="Bullet points of verified factual claims")
     grievance: Optional[str] = Field(default=None, max_length=5000, description="Primary grievance description")
+    timeline: List[Dict[str, Any]] = Field(default_factory=list, description="Persisted chronological timeline events")
+    user_notes: List[str] = Field(default_factory=list, description="Citizen private notes")
+    missing_info_answers: Dict[str, Any] = Field(default_factory=dict, description="Persisted missing-info answers/skips")
+    fact_verifications: Dict[str, Any] = Field(default_factory=dict, description="Persisted fact verification statuses")
 
 
 class EvidenceItem(BaseModel):

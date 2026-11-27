@@ -10,7 +10,9 @@ import math
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
+import zlib
 
+import numpy as np
 from rank_bm25 import BM25Okapi
 
 from backend.core.config import settings
@@ -79,10 +81,36 @@ class HybridRetrievalService:
         self.documents: List[Dict[str, Any]] = []
         self.bm25_index: Optional[BM25Okapi] = None
         self.doc_tokens: List[List[str]] = []
+        self.vector_dim: int = 512
+        self.doc_vectors: Optional[np.ndarray] = None
+        self.idf_weights: Dict[str, float] = {}
         self._load_and_index_corpus()
 
+    def _vectorize_tokens(self, tokens: List[str]) -> np.ndarray:
+        """Projects token + bigram TF-IDF weights into an L2-normalized 512-dim float32 vector."""
+        vec = np.zeros(self.vector_dim, dtype=np.float32)
+        if not tokens:
+            return vec
+        counts: Dict[str, int] = {}
+        for t in tokens:
+            counts[t] = counts.get(t, 0) + 1
+        for i in range(len(tokens) - 1):
+            bg = f"{tokens[i]}_{tokens[i + 1]}"
+            counts[bg] = counts.get(bg, 0) + 1
+        for term, tf in counts.items():
+            idf = self.idf_weights.get(term, 1.5)
+            weight = (1.0 + math.log(tf)) * idf
+            h = zlib.crc32(term.encode("utf-8"))
+            idx = h % self.vector_dim
+            sign = 1.0 if ((h >> 16) & 1) == 0 else -1.0
+            vec[idx] += sign * weight
+        norm = float(np.linalg.norm(vec))
+        if norm > 0.0:
+            vec /= norm
+        return vec
+
     def _load_and_index_corpus(self):
-        """Loads corpus documents and builds the BM25 lexical index."""
+        """Loads corpus documents and builds BM25 lexical + dense cosine vector indexes."""
         try:
             if os.path.exists(self.corpus_path):
                 with open(self.corpus_path, "r", encoding="utf-8") as f:
@@ -102,24 +130,20 @@ class HybridRetrievalService:
             ]
             self.bm25_index = BM25Okapi(self.doc_tokens)
 
-    def _compute_semantic_score(self, query_tokens: List[str], doc_idx: int) -> float:
-        """
-        Lightweight dense-lexical term affinity & character n-gram cosine approximation
-        used for offline/fast semantic matching, guaranteeing zero-crash operation without GPU.
-        """
-        doc = self.documents[doc_idx]
-        combined = f"{doc.get('title', '')} {doc.get('section_ref', '')} {doc.get('text', '')}".lower()
-        
-        matches = 0
-        for token in query_tokens:
-            if token in combined:
-                matches += 1
-                if len(token) > 4:
-                    matches += 0.5  # Weight longer, distinct legal terms higher
-        
-        total_q = max(len(query_tokens), 1)
-        sim = matches / (total_q + math.sqrt(len(self.doc_tokens[doc_idx]) / 20.0))
-        return min(1.0, sim)
+            # Build IDF lookup and vectorized 512-dim L2-normalized semantic matrix
+            n_docs = len(self.doc_tokens)
+            df: Dict[str, int] = {}
+            for toks in self.doc_tokens:
+                seen = set(toks)
+                for i in range(len(toks) - 1):
+                    seen.add(f"{toks[i]}_{toks[i + 1]}")
+                for term in seen:
+                    df[term] = df.get(term, 0) + 1
+            self.idf_weights = {
+                term: math.log((n_docs + 1.0) / (cnt + 1.0)) + 1.0
+                for term, cnt in df.items()
+            }
+            self.doc_vectors = np.vstack([self._vectorize_tokens(t) for t in self.doc_tokens])
 
     def search(
         self,
@@ -129,7 +153,7 @@ class HybridRetrievalService:
         issue_type_filter: Optional[str] = None
     ) -> List[ChunkItem]:
         """
-        Performs dual hybrid search (BM25 + Semantic) combined with Reciprocal Rank Fusion (RRF).
+        Performs dual hybrid search (BM25 + Dense Vector Cosine) combined with Reciprocal Rank Fusion (RRF).
         RRF Score = 1 / (60 + rank_bm25) + 1 / (60 + rank_vector)
         """
         if not self.documents or not self.bm25_index:
@@ -142,12 +166,17 @@ class HybridRetrievalService:
         expanded_tokens = expand_query_terms(q_tokens)
 
         # 1. BM25 Lexical Ranking
-        bm25_scores = self.bm25_index.get_scores(expanded_tokens)
-        bm25_ranked_indices = sorted(range(len(bm25_scores)), key=lambda i: bm25_scores[i], reverse=True)
+        bm25_scores = np.asarray(self.bm25_index.get_scores(expanded_tokens), dtype=np.float32)
+        bm25_ranked_indices = np.argsort(-bm25_scores).tolist()
 
-        # 2. Semantic Ranking
-        semantic_scores = [self._compute_semantic_score(expanded_tokens, idx) for idx in range(len(self.documents))]
-        semantic_ranked_indices = sorted(range(len(semantic_scores)), key=lambda i: semantic_scores[i], reverse=True)
+        # 2. Vectorized Semantic Cosine Ranking
+        if self.doc_vectors is not None:
+            q_vec = self._vectorize_tokens(expanded_tokens)
+            semantic_scores = self.doc_vectors @ q_vec
+            semantic_ranked_indices = np.argsort(-semantic_scores).tolist()
+        else:
+            semantic_scores = np.zeros(len(self.documents), dtype=np.float32)
+            semantic_ranked_indices = list(range(len(self.documents)))
 
         # 3. Reciprocal Rank Fusion (RRF)
         rrf_k = settings.HYBRID_RRF_K  # 60

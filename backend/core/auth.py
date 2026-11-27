@@ -133,7 +133,8 @@ def verify_supabase_jwt(token: str) -> Dict[str, Any]:
         candidate_secrets.append(settings.SUPABASE_SERVICE_ROLE_KEY)
     if settings.SECRET_KEY and settings.SECRET_KEY not in candidate_secrets:
         candidate_secrets.append(settings.SECRET_KEY)
-    candidate_secrets.append("legal-saathi-sovereign-civic-secret-key-32-bytes-minimum-length-2026")
+    if settings.ENVIRONMENT != "production":
+        candidate_secrets.append("legal-saathi-sovereign-civic-secret-key-32-bytes-minimum-length-2026")
 
     sig_valid = False
     for sec in candidate_secrets:

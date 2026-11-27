@@ -23,7 +23,11 @@ function toArrayBuffer(u: Uint8Array): ArrayBuffer {
 }
 
 function getSecretBytes(secret?: string): ArrayBuffer {
-  const secretStr = secret || process.env.AUTH_SECRET || DEFAULT_SECRET;
+  const configured = secret || process.env.SECRET_KEY || process.env.AUTH_SECRET;
+  if (!configured && process.env.NODE_ENV === 'production') {
+    throw new Error('SECRET_KEY or AUTH_SECRET must be configured in production.');
+  }
+  const secretStr = configured || DEFAULT_SECRET;
   return toArrayBuffer(new TextEncoder().encode(secretStr));
 }
 

@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { LegalCase, EFIRDraft } from '../lib/types';
 import { useLegalSaathi } from '../context/LegalSaathiContext';
+import { exportLegalDocumentToPdf } from '../lib/pdf-export';
 
 interface EFIRGuidancePanelProps {
   currentCase: LegalCase;
@@ -436,12 +437,31 @@ Date: ${new Date().toLocaleDateString('en-IN')}
                   </button>
 
                   <button
-                    onClick={() => window.print()}
+                    onClick={() => {
+                      const efirText = [
+                        `To,\nThe Station House Officer (SHO) / Cyber Crime Cell,\n${draft.policeStationJurisdiction},\n${draft.locationDetails}`,
+                        `1. Complainant Name: ${draft.complainantName}\n   Contact: ${draft.contactNumber}`,
+                        `2. Nature of Offence: ${draft.incidentType}\n   Applicable Provisions: BNS 2023 (Section 318) / IT Act 2000`,
+                        `3. Date, Time & Place: ${draft.incidentDateTime} | ${draft.locationDetails}`,
+                        `4. Suspect / Accused Particulars: ${draft.suspectDetails}`,
+                        `5. Chronological Narrative:\n${draft.incidentNarrative}`,
+                        `6. Documentary Evidence:\n${draft.evidenceItems.map((e, i) => `   [${i + 1}] ${e}`).join('\n')}`,
+                        `7. Statutory Reference: Lalita Kumari vs. Govt. of U.P. (2014) 2 SCC 1 — mandatory registration for cognizable offence.`
+                      ].join('\n\n');
+                      exportLegalDocumentToPdf({
+                        title: 'WRITTEN POLICE COMPLAINT / e-FIR DOSSIER',
+                        subtitle: draft.incidentType,
+                        docketId: currentCase.id,
+                        documentType: 'EFIR_COMPLAINT',
+                        bodyText: efirText,
+                        footerNote: 'Section 173 BNSS / Section 154 CrPC'
+                      });
+                    }}
                     className="w-full py-2 rounded-lg bg-surface-container-lowest dark:bg-[#0F131C] hover:bg-surface-container-high border border-outline-variant/40 text-on-surface font-semibold flex items-center justify-center gap-1.5 transition-colors"
                     type="button"
                   >
-                    <span className="material-symbols-outlined text-sm">print</span>
-                    <span>Print Representation for Police</span>
+                    <span className="material-symbols-outlined text-sm">picture_as_pdf</span>
+                    <span>Export Court-Ready PDF / Print</span>
                   </button>
                 </div>
               </div>

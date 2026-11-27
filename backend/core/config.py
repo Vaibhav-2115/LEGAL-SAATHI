@@ -5,7 +5,7 @@ Loads environment variables, service settings, and LLM configuration.
 
 import os
 from typing import List, Optional
-from pydantic import Field
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ROOT_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -25,7 +25,7 @@ class Settings(BaseSettings):
 
     # Server settings
     HOST: str = "0.0.0.0"
-    PORT: int = Field(default=8000, validation_alias="BACKEND_PORT")
+    PORT: int = Field(default=8000, validation_alias=AliasChoices("BACKEND_PORT", "PORT"))
     
     # CORS - Explicit trusted origins only (no wildcard with credentials)
     CORS_ORIGINS: List[str] = [
@@ -71,6 +71,14 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_SECRET: str = "rzp_test_secret_legal_saathi"
     RAZORPAY_WEBHOOK_SECRET: str = "rzp_test_webhook_secret"
     ENABLE_MOCK_PAYMENTS: bool = True
+
+    @model_validator(mode="after")
+    def _enforce_production_secrets(self):
+        if self.ENVIRONMENT == "production" and (
+            not self.SECRET_KEY or self.SECRET_KEY == "dev-insecure-secret-key-change-in-production"
+        ):
+            raise ValueError("SECRET_KEY must be set to a secure random value when ENVIRONMENT=production.")
+        return self
 
 
 settings = Settings()
