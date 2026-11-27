@@ -1,6 +1,6 @@
 """
 Legal Saathi — Live Verification Script for Phases 17, 18, 19
-Tests directly against the live Supabase project (thqoqnxhqluivesfsntl):
+Tests directly against the configured Supabase project:
 - Phase 17: Supabase Auth, Profiles persistence, JWT verification, role enforcement
 - Phase 18: Storage buckets existence, privacy, size limits, upload/download permissions
 - Phase 19: Row Level Security on all 12 tables, policy inventory, cross-tenant isolation

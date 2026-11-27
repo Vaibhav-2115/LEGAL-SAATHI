@@ -23,6 +23,6 @@ def pytest_configure(config):
     if not os.environ.get('DATABASE_URL'):
         os.environ.setdefault(
             'DATABASE_URL',
-            'postgresql://postgres.thqoqnxhqluivesfsntl:PLACEHOLDER'
+            'postgresql://postgres.placeholder-project:PLACEHOLDER'
             '@aws-0-ap-southeast-2.pooler.supabase.com:5432/postgres'
         )

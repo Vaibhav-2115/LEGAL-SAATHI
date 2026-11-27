@@ -25,7 +25,7 @@ class Settings(BaseSettings):
 
     # Server settings
     HOST: str = "0.0.0.0"
-    PORT: int = 8000
+    PORT: int = Field(default=8000, validation_alias="BACKEND_PORT")
     
     # CORS - Explicit trusted origins only (no wildcard with credentials)
     CORS_ORIGINS: List[str] = [

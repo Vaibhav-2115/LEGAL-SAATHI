@@ -27,10 +27,15 @@ scratch/
 download_dataset/master_indian_legal_dataset*.csv
 
 # Environment variables
+*.env
+*.env.*
+*.env.local
 .env
 .env.local
+.env.*
 .env*.local
 !.env.example
+!.env.local.example
 
 # Logs
 *.log
